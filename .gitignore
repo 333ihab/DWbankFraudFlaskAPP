@@ -1,0 +1,33 @@
+# Secrets: real settings live in .env (never committed); .env.example is the template.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+instance/
+
+# Logs and local downloads (e.g. SSAS connection files from the BI Tools page)
+*.log
+*.odc
+
+# Editor / OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+.claude/file-history/
+.claude/projects/
+.claude/plugins/

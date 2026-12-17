@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="hero">
+  <h1>{{ app_name }}</h1>
+  <p class="lead">Monitor, analyse and explain fraudulent banking activity from the BankFraudDW data warehouse.</p>
+  <a class="btn" href="{{ url_for('dashboard') }}">Open dashboard</a>
+</section>
+
+<section class="grid grid-4">
+  <a class="card link-card" href="{{ url_for('dashboard') }}">
+    <h3>Dashboard</h3>
+    <p class="muted">Key fraud indicators at a glance.</p>
+  </a>
+  <a class="card link-card" href="{{ url_for('fraud_analysis') }}">
+    <h3>Fraud Analysis</h3>
+    <p class="muted">Fraud cases by type, location and merchant, with detection times.</p>
+  </a>
+  <a class="card link-card" href="{{ url_for('trends') }}">
+    <h3>Trends</h3>
+    <p class="muted">Fraud volume, rate, amount and cases over time.</p>
+  </a>
+  <a class="card link-card" href="{{ url_for('etl_monitoring') }}">
+    <h3>ETL Monitoring</h3>
+    <p class="muted">Latest ETL runs, load steps, rejects and watermarks.</p>
+  </a>
+  <a class="card link-card" href="{{ url_for('bi_integration') }}">
+    <h3>BI Tools</h3>
+    <p class="muted">Links to the SSAS cubes and Power BI dashboards.</p>
+  </a>
+</section>
+{% endblock %}

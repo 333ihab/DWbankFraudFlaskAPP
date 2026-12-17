@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark">BF</span>
+      <span class="brand-name">{{ app_name }}</span>
+    </a>
+    <div class="topbar-title">{% block page_title %}{% endblock %}</div>
+    <nav class="topnav" aria-label="Utility">
+      <a href="{{ url_for('index') }}" class="{{ 'active' if request.endpoint == 'index' }}">Home</a>
+      <a href="{{ url_for('health_db') }}">DB status</a>
+    </nav>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <nav aria-label="Main">
+        {% for section, items in nav_sections %}
+          <div class="nav-section">{{ section }}</div>
+          {% for endpoint, label in items %}
+            <a href="{{ url_for(endpoint) }}"
+               class="nav-link {{ 'active' if request.endpoint == endpoint }}"
+               {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>{{ label }}</a>
+          {% endfor %}
+        {% endfor %}
+      </nav>
+    </aside>
+
+    <main class="content">
+      {% block content %}{% endblock %}
+      <footer class="footer">{{ app_name }} &middot; Data source: BankFraudDW (SQL Server)</footer>
+    </main>
+  </div>
+
+  {% block scripts %}{% endblock %}
+</body>
+</html>

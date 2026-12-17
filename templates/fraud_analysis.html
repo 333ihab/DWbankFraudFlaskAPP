@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% from "_macros.html" import alert, kpi, chart_card %}
+
+{% block title %}Fraud Analysis · {{ app_name }}{% endblock %}
+{% block page_title %}Fraud Analysis{% endblock %}
+
+{% macro days(value) -%}
+  {{ "-" if value is none else "%.1f"|format(value) }}
+{%- endmacro %}
+
+{% block content %}
+<section class="page-header">
+  <h1>Fraud case analysis</h1>
+  <p class="muted">
+    Fraud investigation cases recorded in Fact_Fraud_Case
+    {%- if bounds.min_date %}, {{ bounds.min_date | longdate }} to {{ bounds.max_date | longdate }}
+    by {{ bases[form.basis or "transaction"] | lower }}{% endif %}.
+    A case is an investigation of a transaction; not every case is confirmed fraud.
+  </p>
+</section>
+
+{# ---------- Filters: one row, above everything they scope ---------- #}
+<form class="filters" method="get" action="{{ url_for('fraud_analysis') }}" id="filters">
+  <div class="field">
+    <label for="start_date">From</label>
+    <input type="date" id="start_date" name="start_date" value="{{ form.start_date }}"
+           {% if bounds.min_date %}min="{{ bounds.min_date }}" max="{{ bounds.max_date }}"{% endif %}>
+  </div>
+  <div class="field">
+    <label for="end_date">To</label>
+    <input type="date" id="end_date" name="end_date" value="{{ form.end_date }}"
+           {% if bounds.min_date %}min="{{ bounds.min_date }}" max="{{ bounds.max_date }}"{% endif %}>
+  </div>
+  <div class="field">
+    <label for="basis">Dates refer to</label>
+    <select id="basis" name="basis">
+      {% for value, label in bases.items() %}
+        <option value="{{ value }}" {{ 'selected' if (form.basis or 'transaction') == value }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="fraud_type">Fraud type</label>
+    <select id="fraud_type" name="fraud_type">
+      <option value="">All fraud types</option>
+      {% for t in choices.fraud_types %}
+        <option value="{{ t }}" {{ 'selected' if form.fraud_type == t }}>{{ t }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="location">Location</label>
+    <select id="location" name="location">
+      <option value="">All locations</option>
+      {% for l in choices.locations %}
+        <option value="{{ l }}" {{ 'selected' if form.location == l }}>{{ l }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field field-actions">
+    <button type="submit" class="btn">Apply</button>
+    <a class="btn btn-ghost" href="{{ url_for('fraud_analysis') }}">Reset</a>
+  </div>
+</form>
+
+{% if input_error %}
+  {{ alert("Invalid filter: " ~ input_error) }}
+{% elif error %}
+  <div class="alert">
+    <strong>Fraud case data could not be loaded.</strong> {{ error }}
+    Check that SQL Server is running and the DB_* settings in .env are correct.
+    <a href="{{ request.full_path }}">Try again</a>
+  </div>
+{% elif data and data.is_empty %}
+  <div class="card empty-state">
+    <h2>No fraud cases match these filters</h2>
+    <p class="muted">Try a wider date range, another fraud type or another location.
+      {% if bounds.min_date %}Cases are available from {{ bounds.min_date | longdate }} to {{ bounds.max_date | longdate }}
+      by {{ bases[data.date_basis] | lower }}.{% endif %}</p>
+    <a class="btn btn-ghost" href="{{ url_for('fraud_analysis') }}">Reset filters</a>
+  </div>
+{% elif data %}
+  {% set k = data.kpis %}
+  {% set start, end = data.range %}
+  {% set period = (start | longdate) ~ " to " ~ (end | longdate) %}
+  {% set basis_label = bases[data.date_basis] | lower %}
+  {% set types_scope = data.filters.fraud_type | join(", ") if data.filters.fraud_type else "All fraud types" %}
+  {% set loc_scope = data.filters.location | join(", ") if data.filters.location else "All locations" %}
+
+  <div id="fraud-body">
+    <p class="scope-line"><strong>{{ types_scope }}</strong> · <strong>{{ loc_scope }}</strong> ·
+      {{ period }} by {{ basis_label }}</p>
+
+    {# ---------- KPI cards ---------- #}
+    <section class="kpi-grid kpi-grid-3" aria-label="Key figures">
+      {{ kpi("Total fraud cases", k.fraud_cases | compact,
+             k.fraud_cases | num, k.fraud_cases | num ~ " investigation cases") }}
+      {{ kpi("Total fraud transaction amount", k.case_amount | compact,
+             k.case_amount | money, k.case_amount | money ~ " in transactions under investigation") }}
+      {{ kpi("Average days to detection", days(k.avg_days_to_detection) ~ " days",
+             "Mean days from transaction to detection",
+             "from transaction to detection, over " ~ (k.detection_cases | num) ~ " cases") }}
+    </section>
+
+    {# ---------- Charts ---------- #}
+    {% set grain_label = "Per day" if data.grain == "date" else "Per month" %}
+    <div class="chart-grid">
+      {{ chart_card("Fraud cases over time",
+                    grain_label ~ " · cases by " ~ basis_label,
+                    charts.cases, data.partial_note) }}
+      {{ chart_card("Fraud amount by year",
+                    "Transaction amount of fraud cases · year of " ~ basis_label,
+                    charts.by_year, data.year_note) }}
+      {{ chart_card("Fraud cases by fraud type",
+                    period ~ " · all fraud types",
+                    charts.fraud_type,
+                    "Selected fraud type highlighted; other types shown for comparison." if data.filters.fraud_type else None) }}
+      {% if charts.merchant %}
+        {{ chart_card("Fraud cases by merchant",
+                      "Top " ~ (data.merchants | length) ~ " merchants by number of cases",
+                      charts.merchant,
+                      (data.no_merchant_cases | num) ~ " cases (" ~ (data.no_merchant_share | pct(1))
+                      ~ ") are not linked to a merchant (\"No merchant\") and are not ranked. Ties are ordered by name.") }}
+      {% else %}
+        <section class="card chart-card empty-state">
+          <h2>Fraud cases by merchant</h2>
+          <p class="muted">None of these cases is linked to a merchant.</p>
+        </section>
+      {% endif %}
+      {{ chart_card("Fraud cases by location",
+                    period ~ " · all locations (city, country)",
+                    charts.location,
+                    "Selected location highlighted; other locations shown for comparison." if data.filters.location else None,
+                    wide=True) }}
+    </div>
+
+    {# ---------- Table views (every chart's data, without hovering) ---------- #}
+    <details class="card data-table">
+      <summary>Cases over time ({{ data.series | length }} rows)</summary>
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr>
+            <th>{{ "Date" if data.grain == "date" else "Month" }}</th>
+            <th class="num">Fraud cases</th><th class="num">Case amount</th>
+            <th class="num">Avg days to detection</th>
+          </tr></thead>
+          <tbody>
+            {% for r in data.series.itertuples() %}
+              <tr>
+                <td>{{ r.period.strftime("%d %b %Y" if data.grain == "date" else "%b %Y") }}</td>
+                <td class="num">{{ r.cases | num }}</td>
+                <td class="num">{{ r.case_amount | money }}</td>
+                <td class="num">{{ days(r.avg_days_to_detection) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    <details class="card data-table">
+      <summary>Fraud amount by year ({{ data.by_year | length }} {{ "year" if data.by_year | length == 1 else "years" }})</summary>
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr>
+            <th>Year</th><th class="num">Fraud cases</th><th class="num">Case amount</th>
+            <th class="num">Avg case amount</th><th class="num">Avg days to detection</th>
+          </tr></thead>
+          <tbody>
+            {% for r in data.by_year.itertuples() %}
+              <tr>
+                <td>{{ r.year }}</td>
+                <td class="num">{{ r.cases | num }}</td>
+                <td class="num">{{ r.case_amount | money }}</td>
+                <td class="num">{{ r.avg_case_amount | money }}</td>
+                <td class="num">{{ days(r.avg_days_to_detection) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    {% for title, frame, field, label, selected_on in [
+         ("Fraud types", data.fraud_types, "fraud_type", "Fraud type", data.filters.fraud_type),
+         ("Top merchants", data.merchants, "merchant", "Merchant", None),
+         ("Locations", data.locations, "location", "Location", data.filters.location)] %}
+      {% if not frame.empty %}
+      <details class="card data-table">
+        <summary>{{ title }} ({{ frame | length }} rows)</summary>
+        <div class="table-scroll">
+          <table class="table">
+            <thead><tr>
+              <th>{{ label }}</th>
+              {% if field == "merchant" %}<th>Category</th>{% endif %}
+              <th class="num">Fraud cases</th><th class="num">Share of cases</th>
+              <th class="num">Case amount</th><th class="num">Avg days to detection</th>
+            </tr></thead>
+            <tbody>
+              {% for r in frame.to_dict("records") %}
+                <tr class="{{ 'row-selected' if selected_on and r.selected }}">
+                  <td>{{ r[field] }}</td>
+                  {% if field == "merchant" %}<td>{{ r.merchant_category }}</td>{% endif %}
+                  <td class="num">{{ r.cases | num }}</td>
+                  <td class="num">{{ r.case_share | pct(1) }}</td>
+                  <td class="num">{{ r.case_amount | money }}</td>
+                  <td class="num">{{ days(r.avg_days_to_detection) }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      {% endif %}
+    {% endfor %}
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block head %}
+  {# Charts call Plotly.newPlot inline, so plotly.js must load before them. #}
+  {% if charts is defined and charts %}<script src="{{ url_for('plotly_js') }}"></script>{% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    // Keep the current frame visible (dimmed) while the filtered page loads.
+    document.getElementById("filters").addEventListener("submit", function (e) {
+      // Drop empty fields so the URL only carries active filters.
+      Array.prototype.forEach.call(this.elements, function (el) {
+        if (el.name && !el.value) { el.disabled = true; }
+      });
+      var body = document.getElementById("fraud-body");
+      if (body) { body.classList.add("is-loading"); }
+    });
+  </script>
+{% endblock %}

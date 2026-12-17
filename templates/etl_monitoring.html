@@ -1,0 +1,300 @@
+{% extends "base.html" %}
+{% from "_macros.html" import alert, kpi, chart_card %}
+
+{% block title %}ETL Monitoring · {{ app_name }}{% endblock %}
+{% block page_title %}ETL Monitoring{% endblock %}
+
+{% macro status_badge(value) -%}
+  {%- if value is none -%}-{%- else -%}
+  <span class="status status-{{ value | lower | replace(' ', '-') }}">{{ value }}</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro section_head(title, subtitle=None) %}
+  <header class="chart-head">
+    <h2>{{ title }}</h2>
+    {% if subtitle %}<p class="chart-sub">{{ subtitle }}</p>{% endif %}
+  </header>
+{% endmacro %}
+
+{% macro section_error(errors, name) %}
+  {% if errors[name] %}
+    <p class="section-note">This section could not be loaded: {{ errors[name] }}</p>
+  {% endif %}
+{% endmacro %}
+
+{% block content %}
+<section class="page-header">
+  <h1>ETL monitoring</h1>
+  <p class="muted">
+    Execution history and load metadata from the etl schema
+    (ETL_Run, Load_Log, Reject_Log, Watermark), shown as the ETL recorded it.
+    This page only reads metadata; it never starts or changes the ETL.
+  </p>
+</section>
+
+{% if input_error %}
+  <div class="alert"><strong>Invalid request:</strong> {{ input_error }}
+    <a href="{{ url_for('etl_monitoring') }}">Show the latest run</a></div>
+{% elif error %}
+  <div class="alert">
+    <strong>ETL metadata could not be loaded.</strong> {{ error }}
+    Check that SQL Server is running and the DB_* settings in .env are correct.
+    <a href="{{ request.full_path }}">Try again</a>
+  </div>
+{% elif data %}
+  {% set errors = data.errors %}
+  {% set runs = data.runs %}
+  {% set latest = data.latest %}
+  {% set success = data.last_success %}
+  {% set sel = data.selected_run %}
+
+  {% if data.missing %}
+    {% set one = data.missing | length == 1 %}
+    <div class="alert">
+      <strong>Some ETL metadata is unavailable.</strong>
+      {% for t in data.missing %}etl.{{ t }}{{ ", " if not loop.last }}{% endfor %}
+      {{ "was" if one else "were" }} not found in the database
+      (or {{ "is" if one else "are" }} not visible to this login), so the figures
+      that depend on {{ "it" if one else "them" }} are not shown.
+    </div>
+  {% endif %}
+
+  {# ---------- Headline figures ---------- #}
+  {% if latest %}
+    {% set wm_rows = data.watermarks.to_dict("records") if not data.watermarks.empty else [] %}
+    {% set used = wm_rows | selectattr("used_by") | list %}
+    {% set main_wm = (used or wm_rows) | first if wm_rows else None %}
+    {% set facts = data.fact_rows or {} %}
+
+    <section class="kpi-grid kpi-grid-3" aria-label="ETL status">
+      {{ kpi("Latest execution", latest.status,
+             "Newest row in etl.ETL_Run",
+             "Run " ~ latest.run_id ~ " · started " ~ (latest.start_time | datetime)) }}
+      {% if success %}
+        {{ kpi("Last successful execution", success.end_time | datetime,
+               "Newest run with status " ~ success.status ~ " (end time)",
+               "Run " ~ success.run_id ~ (" · took " ~ success.duration if success.duration else "")) }}
+      {% else %}
+        {{ kpi("Last successful execution", "None recorded",
+               "No run in etl.ETL_Run has status Succeeded",
+               "no run has status Succeeded") }}
+      {% endif %}
+      {{ kpi("Execution duration", latest.duration or "-",
+             "End time minus start time of the latest run",
+             ((latest.start_time | datetime) ~ " to " ~ (latest.end_time | datetime))
+               if latest.duration else "no end time recorded for run " ~ latest.run_id) }}
+      {% if facts %}
+        {{ kpi("Records in fact tables", (facts.values() | sum) | compact,
+               "Current row counts (sys.partitions), not per run",
+               (facts.get("Fact_Transaction", 0) | num) ~ " transactions · "
+               ~ (facts.get("Fact_Fraud_Case", 0) | num) ~ " fraud cases, now") }}
+      {% else %}
+        {{ kpi("Records in fact tables", "-", "Row counts unavailable", "row counts unavailable") }}
+      {% endif %}
+      {% if latest.rows_rejected is not none %}
+        {{ kpi("Rejected records", latest.rows_rejected | num,
+               "Rows in etl.Reject_Log for the latest run",
+               "latest run · " ~ (data.rejects_total | num) ~ " across all runs") }}
+      {% else %}
+        {{ kpi("Rejected records", "-", "etl.Reject_Log unavailable", "Reject_Log unavailable") }}
+      {% endif %}
+      {% if main_wm %}
+        {% set match = main_wm.warehouse_max_key is not none and main_wm.warehouse_max_key == main_wm.last_key %}
+        {{ kpi("Current watermark", main_wm.last_key | num,
+               "etl.Watermark.last_key for " ~ main_wm.source_name,
+               main_wm.source_name ~ (" · equals highest key loaded" if match else "")) }}
+      {% else %}
+        {{ kpi("Current watermark", "-", "No watermark rows",
+               "etl.Watermark unavailable" if "Watermark" in data.missing else "no watermark rows") }}
+      {% endif %}
+    </section>
+  {% elif "ETL_Run" in data.present and not errors.runs %}
+    <div class="card empty-state">
+      <h2>No ETL executions recorded</h2>
+      <p class="muted">etl.ETL_Run contains no rows, so there is no execution status,
+        duration or load history to show yet.</p>
+    </div>
+  {% endif %}
+  {{ section_error(errors, "runs") }}
+  {{ section_error(errors, "last_success") }}
+
+  {# ---------- Run history ---------- #}
+  {% if not runs.empty %}
+    <section class="card">
+      {{ section_head("Execution history",
+                      (runs | length) ~ (" run" if runs | length == 1 else " runs")
+                      ~ " in etl.ETL_Run, newest first"
+                      ~ (" (latest " ~ (runs | length) ~ " shown)" if runs | length >= 50 else "")
+                      ~ ". Select a run to see its load steps.") }}
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr>
+            <th>Run</th><th>Status</th><th>Start</th><th>End</th><th class="num">Duration</th>
+            <th class="num">Steps logged</th><th class="num">Rejected</th><th>Error message</th>
+          </tr></thead>
+          <tbody>
+            {% for r in runs.to_dict("records") %}
+              {% set is_sel = sel and r.run_id == sel.run_id %}
+              <tr class="{{ 'row-selected' if is_sel }}">
+                <td><a href="{{ url_for('etl_monitoring', run_id=r.run_id) }}"
+                       {% if is_sel %}aria-current="true"{% endif %}>Run {{ r.run_id }}</a></td>
+                <td>{{ status_badge(r.status) }}</td>
+                <td>{{ r.start_time | datetime }}</td>
+                <td>{{ r.end_time | datetime }}</td>
+                <td class="num">{{ r.duration or "-" }}</td>
+                <td class="num">{{ r.steps_logged | num }}</td>
+                <td class="num">{{ r.rows_rejected | num }}</td>
+                <td class="wrap">{{ r.error_message or "" }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% if charts.runs %}
+      {{ chart_card("Run duration", "Seconds from start to end, per run (selected run highlighted)", charts.runs) }}
+    {% endif %}
+  {% endif %}
+
+  {# ---------- Load steps of the selected run ---------- #}
+  {% if sel and "Load_Log" in data.present %}
+    {% set steps = data.steps %}
+    <section class="card">
+      {{ section_head("Load steps · run " ~ sel.run_id,
+                      ((steps | length) ~ " entries in etl.Load_Log") if not steps.empty else None) }}
+      {{ section_error(errors, "steps") }}
+      {% if steps.empty and not errors.steps %}
+        <p class="section-note">No etl.Load_Log entries are recorded for run {{ sel.run_id }}.</p>
+      {% elif not steps.empty %}
+        {% if charts.steps %}
+          <div class="chart-body">{{ charts.steps | safe }}</div>
+          <p class="chart-caption">Seconds between consecutive log entries; the first is measured from the run's start time.</p>
+        {% endif %}
+        <p class="chart-caption">
+          Counts are shown exactly as logged. In the ETL procedures, rows_inserted is the
+          @@ROWCOUNT of the step's last statement, so it is not the number of fact rows loaded
+          (see Warehouse contents), and rows_rejected is a running total for the run.
+        </p>
+        <details class="inline-table">
+          <summary>Step log ({{ steps | length }} rows)</summary>
+          <div class="table-scroll">
+            <table class="table">
+              <thead><tr>
+                <th class="num">#</th><th>Step</th><th>Logged at</th>
+                <th class="num">Since previous</th><th class="num">rows_inserted</th>
+                <th class="num">rows_updated</th><th class="num">rows_rejected</th>
+              </tr></thead>
+              <tbody>
+                {% for s in steps.to_dict("records") %}
+                  <tr>
+                    <td class="num">{{ s.step_no }}</td>
+                    <td>{{ s.step_name }}</td>
+                    <td>{{ s.log_time | datetime }}</td>
+                    <td class="num">{{ ("%.0f s" | format(s.seconds_since_previous)) if s.seconds_since_previous == s.seconds_since_previous else "-" }}</td>
+                    <td class="num">{{ s.rows_inserted | num }}</td>
+                    <td class="num">{{ s.rows_updated | num }}</td>
+                    <td class="num">{{ s.rows_rejected | num }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {# ---------- Rejected records ---------- #}
+  {% if "Reject_Log" in data.present %}
+    <section class="card">
+      {{ section_head("Rejected records", "etl.Reject_Log, grouped by run, source table and reason") }}
+      {{ section_error(errors, "rejects") }}
+      {% if data.rejects_total == 0 %}
+        <p class="section-note">No rejected records are logged in etl.Reject_Log.</p>
+      {% elif not data.rejects.empty %}
+        <div class="table-scroll">
+          <table class="table">
+            <thead><tr>
+              <th>Run</th><th>Source table</th><th>Reason</th><th class="num">Rejected</th>
+              <th>First</th><th>Last</th>
+            </tr></thead>
+            <tbody>
+              {% for r in data.rejects.to_dict("records") %}
+                <tr>
+                  <td>{{ r.run_id }}</td><td>{{ r.source_table }}</td><td class="wrap">{{ r.reject_reason }}</td>
+                  <td class="num">{{ r.rejected | num }}</td>
+                  <td>{{ r.first_rejected_at | datetime }}</td><td>{{ r.last_rejected_at | datetime }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {# ---------- Watermarks ---------- #}
+  {% if "Watermark" in data.present %}
+    <section class="card">
+      {{ section_head("Watermarks", "etl.Watermark: last source key loaded, compared with the highest key now in the warehouse") }}
+      {{ section_error(errors, "watermarks") }}
+      {% if data.watermarks.empty and not errors.watermarks %}
+        <p class="section-note">etl.Watermark contains no rows.</p>
+      {% elif not data.watermarks.empty %}
+        <div class="table-scroll">
+          <table class="table">
+            <thead><tr>
+              <th>Source</th><th class="num">Watermark (last_key)</th><th>Warehouse key</th>
+              <th class="num">Highest key loaded</th><th>Used by ETL procedure</th>
+            </tr></thead>
+            <tbody>
+              {% for w in data.watermarks.to_dict("records") %}
+                <tr>
+                  <td>{{ w.source_name }}</td>
+                  <td class="num">{{ w.last_key | num }}</td>
+                  <td>{{ w.warehouse_table or "-" }}</td>
+                  <td class="num">{{ w.warehouse_max_key | num }}</td>
+                  <td class="wrap">
+                    {%- if w.used_by is none -%}<span class="muted">procedure code not visible to this login</span>
+                    {%- elif w.used_by -%}{{ w.used_by | join(", ") }}
+                    {%- else -%}<span class="muted">not referenced by any etl procedure</span>{%- endif -%}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {# ---------- Warehouse contents (current row counts) ---------- #}
+  <section class="card">
+    {{ section_head("Warehouse contents", "Current row count of every table (from sys.partitions, no table scans)") }}
+    {{ section_error(errors, "tables") }}
+    {% if data.tables and data.tables.total_tables %}
+      <div class="table-scroll table-full">
+        <table class="table">
+          <thead><tr><th>Schema</th><th>Table</th><th>Type</th><th class="num">Rows</th></tr></thead>
+          <tbody>
+            {% for t in data.tables.table.to_dict("records") %}
+              <tr class="{{ 'row-warn' if t.row_count == 0 }}">
+                <td>{{ t.schema_name }}</td><td>{{ t.table_name }}</td><td>{{ t.table_type }}</td>
+                <td class="num">{{ t.row_count | num }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% elif not errors.tables %}
+      <p class="section-note">No tables found.</p>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}
+
+{% block head %}
+  {# Charts call Plotly.newPlot inline, so plotly.js must load before them. #}
+  {% if charts %}<script src="{{ url_for('plotly_js') }}"></script>{% endif %}
+{% endblock %}

@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% from "_macros.html" import alert, kpi, chart_card %}
+
+{% block title %}Trends · {{ app_name }}{% endblock %}
+{% block page_title %}Trends{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <h1>Fraud trends</h1>
+  <p class="muted">
+    How transactions, fraudulent transactions and fraud cases change over time in BankFraudDW
+    {%- if bounds.min_date %}, {{ bounds.min_date | longdate }} to {{ bounds.max_date | longdate }}{% endif %}.
+  </p>
+</section>
+
+{# ---------- Filters: one row, above everything they scope ---------- #}
+<form class="filters" method="get" action="{{ url_for('trends') }}" id="filters">
+  <div class="field">
+    <label for="year">Year</label>
+    <select id="year" name="year">
+      <option value="">All years</option>
+      {% for y in choices.years %}
+        <option value="{{ y }}" {{ 'selected' if form.year == y|string }}>{{ y }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="start_date">From</label>
+    <input type="date" id="start_date" name="start_date" value="{{ form.start_date }}"
+           {% if bounds.min_date %}min="{{ bounds.min_date }}" max="{{ bounds.max_date }}"{% endif %}>
+  </div>
+  <div class="field">
+    <label for="end_date">To</label>
+    <input type="date" id="end_date" name="end_date" value="{{ form.end_date }}"
+           {% if bounds.min_date %}min="{{ bounds.min_date }}" max="{{ bounds.max_date }}"{% endif %}>
+  </div>
+  <div class="field">
+    <label for="channel">Channel</label>
+    <select id="channel" name="channel">
+      <option value="">All channels</option>
+      {% for c in choices.channels %}
+        <option value="{{ c }}" {{ 'selected' if form.channel == c }}>{{ c }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="grain">Aggregation</label>
+    <select id="grain" name="grain">
+      {% for value, label in grains.items() %}
+        <option value="{{ '' if value == 'auto' else value }}"
+                {{ 'selected' if (form.grain or 'auto') == value }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field field-actions">
+    <button type="submit" class="btn">Apply</button>
+    <a class="btn btn-ghost" href="{{ url_for('trends') }}">Reset</a>
+  </div>
+</form>
+
+{% if input_error %}
+  {{ alert("Invalid filter: " ~ input_error) }}
+{% elif error %}
+  <div class="alert">
+    <strong>Trend data could not be loaded.</strong> {{ error }}
+    Check that SQL Server is running and the DB_* settings in .env are correct.
+    <a href="{{ request.full_path }}">Try again</a>
+  </div>
+{% elif data and data.is_empty %}
+  <div class="card empty-state">
+    <h2>No transactions or fraud cases match these filters</h2>
+    <p class="muted">Try a wider date range or another channel.
+      {% if bounds.min_date %}Data is available from {{ bounds.min_date | longdate }} to {{ bounds.max_date | longdate }}.{% endif %}</p>
+    <a class="btn btn-ghost" href="{{ url_for('trends') }}">Reset filters</a>
+  </div>
+{% elif data %}
+  {% set k = data.kpis %}
+  {% set start, end = data.range %}
+  {% set period = (start | longdate) ~ " to " ~ (end | longdate) %}
+  {% set scope = data.filters.channel | join(", ") if data.filters.channel else "All channels" %}
+  {% set grain_label = {"date": "Per day", "year_month": "Per month", "year": "Per year"}[data.grain] %}
+  {% set period_fmt = {"date": "%d %b %Y", "year_month": "%b %Y", "year": "%Y"}[data.grain] %}
+
+  <div id="trends-body">
+    <p class="scope-line"><strong>{{ scope }}</strong> · {{ period }} ·
+      {{ grain_label | lower }}{% if data.requested_grain == "auto" %} (chosen from the date range){% endif %}</p>
+
+    {# ---------- KPI cards: transactions-side and case-side kept apart ---------- #}
+    <section class="kpi-grid" aria-label="Key figures">
+      {{ kpi("Total transactions", k.total_transactions | compact,
+             k.total_transactions | num, k.total_transactions | num ~ " transactions") }}
+      {{ kpi("Fraudulent transactions", k.fraud_transactions | compact,
+             k.fraud_transactions | num, k.fraud_transactions | num ~ " flagged as fraud") }}
+      {{ kpi("Fraud rate", k.fraud_rate | pct,
+             "Fraudulent transactions / total transactions", "of all transactions") }}
+      {{ kpi("Fraud transaction amount", k.fraud_amount | compact,
+             k.fraud_amount | money, k.fraud_amount | money ~ " in fraudulent transactions") }}
+      {{ kpi("Fraud cases", k.fraud_cases | compact,
+             k.fraud_cases | num, k.fraud_cases | num ~ " investigation cases") }}
+    </section>
+
+    {# ---------- Charts ---------- #}
+    <div class="chart-grid">
+      {{ chart_card("Transaction volume over time", grain_label ~ " · number of transactions",
+                    charts.volume, data.partial_note) }}
+      {{ chart_card("Fraudulent transactions over time",
+                    grain_label ~ " · transactions flagged as fraud (is_fraud)",
+                    charts.fraud_count, data.partial_note) }}
+      {{ chart_card("Fraud rate over time",
+                    grain_label ~ " · fraudulent transactions / all transactions",
+                    charts.fraud_rate, data.partial_note) }}
+      {{ chart_card("Fraud transaction amount over time",
+                    grain_label ~ " · total amount of fraudulent transactions",
+                    charts.fraud_amount, data.partial_note) }}
+      {{ chart_card("Fraud cases over time",
+                    grain_label ~ " · investigation cases, by the date of their transaction",
+                    charts.cases,
+                    "Fraud cases are investigations recorded in Fact_Fraud_Case, not the fraudulent "
+                    ~ "transactions above: a case can be on a transaction that is not flagged as fraud "
+                    ~ "(result Not Fraud or Pending), so the two counts differ.", wide=True) }}
+    </div>
+
+    {# ---------- Table view (every chart's data, without hovering) ---------- #}
+    <details class="card data-table">
+      <summary>Trend data ({{ data.series | length }} {{ "row" if data.series | length == 1 else "rows" }})</summary>
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr>
+            <th>{{ {"date": "Date", "year_month": "Month", "year": "Year"}[data.grain] }}</th>
+            <th class="num">Transactions</th><th class="num">Fraudulent</th>
+            <th class="num">Fraud rate</th><th class="num">Fraud amount</th>
+            <th class="num">Fraud cases</th>
+          </tr></thead>
+          <tbody>
+            {% for r in data.series.itertuples() %}
+              <tr>
+                <td>{{ r.period.strftime(period_fmt) }}</td>
+                <td class="num">{{ r.transactions | num }}</td>
+                <td class="num">{{ r.fraud_transactions | num }}</td>
+                <td class="num">{{ r.fraud_rate | pct }}</td>
+                <td class="num">{{ r.fraud_amount | money }}</td>
+                <td class="num">{{ r.cases | num }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block head %}
+  {# Charts call Plotly.newPlot inline, so plotly.js must load before them. #}
+  {% if charts is defined and charts %}<script src="{{ url_for('plotly_js') }}"></script>{% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    // Keep the current frame visible (dimmed) while the filtered page loads.
+    document.getElementById("filters").addEventListener("submit", function (e) {
+      // Drop empty fields so the URL only carries active filters.
+      Array.prototype.forEach.call(this.elements, function (el) {
+        if (el.name && !el.value) { el.disabled = true; }
+      });
+      var body = document.getElementById("trends-body");
+      if (body) { body.classList.add("is-loading"); }
+    });
+  </script>
+{% endblock %}

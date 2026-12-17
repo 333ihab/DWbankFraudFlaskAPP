@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header %}
+
+{% block title %}BI Tools · {{ app_name }}{% endblock %}
+
+{#- A configured link opens the tool in a new tab; otherwise say which setting is missing. -#}
+{% macro link_cell(link, open_label="Open") %}
+  {% if link.url %}
+    <a class="btn btn-ghost btn-sm" href="{{ link.url }}" target="_blank" rel="noopener noreferrer"
+       aria-label="{{ open_label }} {{ link.name }} (opens in a new tab)">{{ open_label }} &#8599;</a>
+    <span class="link-host">{{ link.host }}</span>
+  {% elif link.problem == "invalid" %}
+    <span class="status status-invalid">Invalid URL</span>
+    <span class="setting-hint"><code>{{ link.env_key }}</code> must be an http:// or https:// address</span>
+  {% else %}
+    <span class="status status-not-configured">Not configured</span>
+    <span class="setting-hint">Set <code>{{ link.env_key }}</code> in .env</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro link_rows(links) %}
+  {% for link in links %}
+    <tr>
+      <td class="wrap">
+        <div class="bi-name">{{ link.name }}</div>
+        {% if link.description %}<div class="bi-desc">{{ link.description }}</div>{% endif %}
+      </td>
+      <td class="bi-action">{{ link_cell(link) }}</td>
+    </tr>
+  {% endfor %}
+{% endmacro %}
+
+{% macro service_head(service) %}
+  <header class="chart-head bi-head">
+    <div>
+      <h2>{{ service.title }}</h2>
+      <p class="chart-sub">{{ service.tool }}</p>
+    </div>
+    <span class="status status-{{ service.status | replace('_', '-') }}">{{ service.status_label }}</span>
+  </header>
+{% endmacro %}
+
+{% macro not_configured(service, what) %}
+  <div class="bi-empty">
+    <strong>{{ what }} not configured.</strong>
+    {{ service.setup_hint }} in <code>.env</code>, then restart the portal.
+  </div>
+{% endmacro %}
+
+{% block content %}
+{{ page_header("BI Tools",
+   "The cubes and dashboards built on BankFraudDW, opened in the tools they were built with. "
+   ~ "This page only links to them: it does not contact the servers or check that they are running.") }}
+
+<section class="grid grid-3 bi-overview" aria-label="Configuration summary">
+  {% for key, service in services.items() %}
+    <a class="card link-card" href="#{{ key }}">
+      <div class="stat-label">{{ service.tool }}</div>
+      <h3>{{ service.title }}</h3>
+      <p class="bi-overview-status">
+        <span class="status status-{{ service.status | replace('_', '-') }}">{{ service.status_label }}</span>
+        <span class="muted">{{ service.configured_count }} of {{ service.expected_count }} settings</span>
+      </p>
+    </a>
+  {% endfor %}
+</section>
+
+{# ---------- SSAS ---------- #}
+{% set ssas_service = services.ssas %}
+<section class="card bi-section" id="ssas">
+  {{ service_head(ssas_service) }}
+  <p class="section-note">Analysis Services Multidimensional has no web interface of its own. Open a cube
+    in Excel with its connection file, or connect from Excel, Power BI Desktop or SSMS with the server
+    and database below. Connections use your Windows login; the files contain no passwords.</p>
+
+  {% if ssas_service.status == "not_configured" and not ssas_service.items %}
+    {{ not_configured(ssas_service, "SSAS is") }}
+  {% else %}
+    <table class="table bi-table">
+      <thead><tr><th>Connection</th><th>Value</th></tr></thead>
+      <tbody>
+        {% for label, key, value, problem in [("Server", "SSAS_SERVER", ssas.server, ssas.server_problem),
+                                              ("Database", "SSAS_DATABASE", ssas.database, ssas.database_problem)] %}
+          <tr>
+            <td><div class="bi-name">{{ label }}</div></td>
+            <td class="bi-action">
+              {% if value %}<code class="bi-value">{{ value }}</code>
+              {% elif problem == "invalid" %}<span class="status status-invalid">Invalid value</span>
+                <span class="setting-hint"><code>{{ key }}</code> cannot contain ; or quotes</span>
+              {% else %}<span class="status status-not-configured">Not configured</span>
+                <span class="setting-hint">Set <code>{{ key }}</code> in .env</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <table class="table bi-table">
+      <thead><tr><th>Cube</th><th>Open in Excel</th></tr></thead>
+      <tbody>
+        {% for cube in ssas.cubes %}
+          <tr>
+            <td class="wrap"><div class="bi-name">{{ cube }}</div></td>
+            <td class="bi-action">
+              {% if ssas.connectable %}
+                <a class="btn btn-ghost btn-sm" href="{{ url_for('ssas_odc', cube=cube) }}" download
+                   aria-label="Download Excel connection file for {{ cube }}">Connection file (.odc)</a>
+              {% else %}
+                <span class="status status-not-configured">Unavailable</span>
+                <span class="setting-hint">Needs <code>SSAS_SERVER</code> and <code>SSAS_DATABASE</code></span>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="2" class="muted wrap">No cubes listed. Set <code>SSAS_CUBES</code> in .env to the
+            cube names as deployed, separated by commas.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    {% if ssas_service.items %}
+      <table class="table bi-table">
+        <thead><tr><th>Browser link</th><th>Link</th></tr></thead>
+        <tbody>{{ link_rows(ssas_service.items) }}</tbody>
+      </table>
+    {% endif %}
+  {% endif %}
+</section>
+
+{# ---------- Power BI ---------- #}
+{% set pbi = services.powerbi %}
+<section class="card bi-section" id="powerbi">
+  {{ service_head(pbi) }}
+  <p class="section-note">Power BI Desktop files (.pbix) cannot be opened from a browser. Publish the
+    report to the Power BI service or Power BI Report Server, then set its URL here.</p>
+  {% if pbi.status == "not_configured" and not pbi.items %}
+    {{ not_configured(pbi, "Power BI is") }}
+  {% else %}
+    <table class="table bi-table">
+      <thead><tr><th>Workspace</th><th>Link</th></tr></thead>
+      <tbody>{{ link_rows([pbi.portal]) }}</tbody>
+    </table>
+    <table class="table bi-table">
+      <thead><tr><th>Dashboard</th><th>Link</th></tr></thead>
+      <tbody>
+        {% if pbi.items %}{{ link_rows(pbi.items) }}
+        {% else %}<tr><td colspan="2" class="muted wrap">No dashboards listed. Set
+          <code>POWERBI_DASHBOARD_1_NAME</code> and <code>POWERBI_DASHBOARD_1_URL</code> in .env.</td></tr>{% endif %}
+      </tbody>
+    </table>
+  {% endif %}
+</section>
+
+<p class="section-note">Links open in a new tab. Whether a tool loads depends on its server being deployed
+  and on your access to it, which this portal does not check.</p>
+{% endblock %}

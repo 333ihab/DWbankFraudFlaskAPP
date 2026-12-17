@@ -1,0 +1,43 @@
+{% macro page_header(title, subtitle="") %}
+  <section class="page-header">
+    <h1>{{ title }}</h1>
+    {% if subtitle %}<p class="muted">{{ subtitle }}</p>{% endif %}
+  </section>
+{% endmacro %}
+
+{% macro stat_card(label, value, note="") %}
+  <div class="card stat">
+    <div class="stat-label">{{ label }}</div>
+    <div class="stat-value">{{ value }}</div>
+    {% if note %}<div class="stat-note muted">{{ note }}</div>{% endif %}
+  </div>
+{% endmacro %}
+
+{% macro placeholder(text) %}
+  <div class="card placeholder">
+    <p>{{ text }}</p>
+  </div>
+{% endmacro %}
+
+{% macro alert(message, kind="error") %}
+  <div class="alert alert-{{ kind }}">{{ message }}</div>
+{% endmacro %}
+
+{% macro kpi(label, value, title, note) %}
+  <div class="kpi" title="{{ title }}">
+    <div class="kpi-label">{{ label }}</div>
+    <div class="kpi-value">{{ value }}</div>
+    <div class="kpi-note">{{ note }}</div>
+  </div>
+{% endmacro %}
+
+{% macro chart_card(title, subtitle, chart_html, caption=None, wide=False) %}
+  <section class="card chart-card{{ ' chart-wide' if wide }}">
+    <header class="chart-head">
+      <h2>{{ title }}</h2>
+      {% if subtitle %}<p class="chart-sub">{{ subtitle }}</p>{% endif %}
+    </header>
+    <div class="chart-body">{{ chart_html | safe }}</div>
+    {% if caption %}<p class="chart-caption">{{ caption }}</p>{% endif %}
+  </section>
+{% endmacro %}
